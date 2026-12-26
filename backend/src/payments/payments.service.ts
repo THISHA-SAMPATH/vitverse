@@ -28,11 +28,38 @@ export class PaymentsService {
 
   private isRazorpayConfigured() {
     const keyId = this.config.get<string>('razorpay.keyId');
-    return !!keyId && keyId !== 'rzp_test_REPLACE_ME';
+    const keySecret = this.config.get<string>('razorpay.keySecret');
+    return (
+      !!keyId &&
+      keyId !== 'rzp_test_REPLACE_ME' &&
+      !!keySecret &&
+      keySecret !== 'your_razorpay_secret'
+    );
   }
 
-  private getPaymentSecret() {
-    return this.config.get<string>('razorpay.keySecret') || 'mock_razorpay_secret';
+  // Fake payments are only for local development, never for a deployed site.
+  private isMockAllowed() {
+    return !this.isRazorpayConfigured() && this.config.get<string>('NODE_ENV') === 'development';
+  }
+
+  private assertPaymentsAvailable() {
+    if (!this.isRazorpayConfigured() && !this.isMockAllowed()) {
+      throw new BadRequestException('Payment gateway not configured. Contact admin.');
+    }
+  }
+
+  private getPaymentSecret(): string {
+    this.assertPaymentsAvailable();
+    return this.isRazorpayConfigured()
+      ? this.config.get<string>('razorpay.keySecret')!
+      : 'mock_razorpay_secret';
+  }
+
+  private signatureMatches(expected: string, received: unknown) {
+    if (typeof received !== 'string') return false;
+    const a = Buffer.from(expected);
+    const b = Buffer.from(received);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
   private async validateSeatForSession(sessionId: string, seatId?: string, userId?: string) {
@@ -76,6 +103,7 @@ export class PaymentsService {
     if (!session) throw new NotFoundException('Session not found');
     if (session.status !== 'SCHEDULED') throw new BadRequestException(`Session is ${session.status}`);
     if (session.event.isFree) throw new BadRequestException('Use free booking endpoint for this event');
+    this.assertPaymentsAvailable();
 
     // Reuse the existing booking row for this session when possible.
     // The database enforces one booking row per user per session.
@@ -169,20 +197,25 @@ export class PaymentsService {
       throw err;
     }
 
-    const mockPaymentId = `mock_payment_${booking.id.slice(0, 10)}`;
-    const mockSignature = crypto
-      .createHmac('sha256', this.getPaymentSecret())
-      .update(`${order.id}|${mockPaymentId}`)
-      .digest('hex');
+    // Never send a ready-made signature when real payments are switched on.
+    const isMock = this.isMockAllowed();
+    let mockFields = {};
+    if (isMock) {
+      const mockPaymentId = `mock_payment_${booking.id.slice(0, 10)}`;
+      const mockSignature = crypto
+        .createHmac('sha256', this.getPaymentSecret())
+        .update(`${order.id}|${mockPaymentId}`)
+        .digest('hex');
+      mockFields = { mockPaymentId, mockSignature };
+    }
 
     return {
       orderId: order.id,
       bookingId: booking.id,
       bookingRef: booking.bookingRef,
       keyId: this.config.get('razorpay.keyId') || 'mock_key',
-      isMock: !this.isRazorpayConfigured(),
-      mockPaymentId,
-      mockSignature,
+      isMock,
+      ...mockFields,
       amount: {
         base,
         gst,
@@ -209,8 +242,12 @@ export class PaymentsService {
       .update(`${razorpayOrderId}|${razorpayPaymentId}`)
       .digest('hex');
 
-    if (expected !== razorpaySignature) {
+    if (!this.signatureMatches(expected, razorpaySignature)) {
       throw new BadRequestException('Payment verification failed — invalid signature');
+    }
+    // Refuse fake signatures that the old version of this code already gave out.
+    if (this.isRazorpayConfigured() && String(razorpayPaymentId).startsWith('mock_payment_')) {
+      throw new BadRequestException('Payment verification failed — not a real payment');
     }
 
     // Confirm booking in transaction
@@ -221,7 +258,16 @@ export class PaymentsService {
       });
       if (!existing) throw new NotFoundException('Booking not found');
       if (existing.userId !== userId) throw new BadRequestException('Booking does not belong to this user');
-      if (existing.status === BookingStatus.CONFIRMED) return existing;
+      // The payment must be for this booking, not for some other (cheaper) one.
+      if (!existing.paymentRef || existing.paymentRef !== razorpayOrderId) {
+        throw new BadRequestException('Payment does not match this booking');
+      }
+      // Ticket already issued: nothing more to do.
+      if (existing.status === BookingStatus.CONFIRMED && existing.qrToken) return existing;
+      // CONFIRMED without a ticket means the webhook got here first, so carry on.
+      if (existing.status !== BookingStatus.PENDING && existing.status !== BookingStatus.CONFIRMED) {
+        throw new BadRequestException(`Booking is ${existing.status}`);
+      }
 
       // Lock seat if applicable
       if (existing.seatId) {
@@ -243,6 +289,11 @@ export class PaymentsService {
       });
     });
 
+    // Sending the same payment twice must not give points or emails twice.
+    if (booking.qrToken) {
+      return { ...booking, qrDataUrl: booking.qrCodeUrl, qrToken: booking.qrToken };
+    }
+
     // Generate QR token
     const qrToken = crypto.randomBytes(24).toString('hex');
     const qrPayload = JSON.stringify({ t: qrToken, b: bookingId, v: 2 });
@@ -252,10 +303,15 @@ export class PaymentsService {
       color: { dark: '#0052CC', light: '#ffffff' },
     });
 
-    await this.prisma.booking.update({
-      where: { id: bookingId },
+    // Only one request can claim the ticket, even if two arrive at the same moment.
+    const claimed = await this.prisma.booking.updateMany({
+      where: { id: bookingId, qrToken: null },
       data: { qrToken, qrCodeUrl: qrDataUrl },
     });
+    if (claimed.count === 0) {
+      const issued = await this.prisma.booking.findUnique({ where: { id: bookingId } });
+      return { ...booking, qrDataUrl: issued?.qrCodeUrl, qrToken: issued?.qrToken };
+    }
 
     // Award points
     await this.prisma.$transaction([
@@ -603,26 +659,37 @@ export class PaymentsService {
    */
   async handleWebhook(payload: any, signature: string, rawBody: Buffer) {
     const secret = this.config.get<string>('razorpay.webhookSecret');
-    if (secret && secret !== 'REPLACE_ME') {
-      const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-      if (expected !== signature) {
-        throw new BadRequestException('Invalid webhook signature');
+    if (!secret || secret === 'REPLACE_ME' || secret === 'your_webhook_secret') {
+      throw new BadRequestException('Webhook is not configured');
+    }
+    if (!rawBody) throw new BadRequestException('Missing webhook body');
+
+    const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+    if (!this.signatureMatches(expected, signature)) {
+      throw new BadRequestException('Invalid webhook signature');
+    }
+
+    // Find the booking by the order we created, not by notes, which the browser can set.
+    const entity = payload?.payload?.payment?.entity;
+    const orderId = entity?.order_id;
+
+    if (payload?.event === 'payment.captured' && orderId) {
+      const captured = await this.prisma.booking.updateMany({
+        where: { paymentRef: orderId, status: BookingStatus.PENDING },
+        data: { status: BookingStatus.CONFIRMED, paymentStatus: PaymentStatus.PAID, razorpayPaymentId: entity.id, confirmedAt: new Date() },
+      });
+      if (captured.count === 0) {
+        // Normal if the browser confirmed first. Otherwise money came in with no booking.
+        const known = await this.prisma.booking.findFirst({ where: { razorpayPaymentId: entity.id } });
+        if (!known) {
+          this.logger.warn(`Payment ${entity.id} for order ${orderId} matches no open booking. Check if it needs a refund.`);
+        }
       }
     }
 
-    const entity = payload?.payload?.payment?.entity;
-    const notes = entity?.notes || {};
-
-    if (payload.event === 'payment.captured' && notes.booking_id) {
+    if (payload?.event === 'payment.failed' && orderId) {
       await this.prisma.booking.updateMany({
-        where: { id: notes.booking_id, status: BookingStatus.PENDING },
-        data: { status: BookingStatus.CONFIRMED, paymentStatus: PaymentStatus.PAID, razorpayPaymentId: entity.id, confirmedAt: new Date() },
-      });
-    }
-
-    if (payload.event === 'payment.failed' && notes.booking_id) {
-      await this.prisma.booking.updateMany({
-        where: { id: notes.booking_id },
+        where: { paymentRef: orderId, status: BookingStatus.PENDING },
         data: { paymentStatus: PaymentStatus.FAILED },
       });
     }
