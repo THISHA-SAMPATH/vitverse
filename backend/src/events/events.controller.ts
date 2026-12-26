@@ -55,8 +55,8 @@ export class EventsController {
   @Roles(Role.CLUB_PRESIDENT, Role.FACULTY, Role.SUPER_ADMIN)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a new event' })
-  create(@Body() dto: CreateEventDto, @CurrentUser('id') userId: string) {
-    return this.eventsService.create(dto, userId);
+  create(@Body() dto: CreateEventDto, @CurrentUser() user: any) {
+    return this.eventsService.create(dto, user.id, user.role);
   }
 
   @Put(':id')
@@ -126,8 +126,9 @@ export class EventsController {
   addMedia(
     @Param('id') id: string,
     @Body() dto: { url: string; type: string; caption?: string },
+    @CurrentUser() user: any,
   ) {
-    return this.eventsService.addMedia(id, dto);
+    return this.eventsService.addMedia(id, dto, user.id, user.role);
   }
 
   @Delete(':id/media/:mediaId')
@@ -137,7 +138,8 @@ export class EventsController {
   deleteMedia(
     @Param('id') id: string,
     @Param('mediaId') mediaId: string,
+    @CurrentUser() user: any,
   ) {
-    return this.eventsService.deleteMedia(id, mediaId);
+    return this.eventsService.deleteMedia(id, mediaId, user.id, user.role);
   }
 }

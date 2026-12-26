@@ -8,17 +8,19 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import bcrypt = require('bcryptjs');
-import { randomUUID } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto, LoginDto } from './auth.dto';
 import { Role } from '@prisma/client';
 import { EmailService } from '../email/email.service';
 
+const MAX_OTP_ATTEMPTS = 5;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   // In production, store OTPs in Redis with TTL
-  private otpStore = new Map<string, { otp: string; expiresAt: Date }>();
+  private otpStore = new Map<string, { otp: string; expiresAt: Date; attempts: number }>();
 
   constructor(
     private prisma: PrismaService,
@@ -58,7 +60,7 @@ export class AuthService {
     return {
       message: 'Registration successful. Verify your email with the OTP to activate your account.',
       userId: user.id,
-      devOtp: this.config.get('NODE_ENV') !== 'production' ? otp : undefined,
+      devOtp: this.config.get('NODE_ENV') === 'development' ? otp : undefined,
     };
   }
 
@@ -109,7 +111,14 @@ export class AuthService {
     const stored = this.otpStore.get(email);
     if (!stored) throw new BadRequestException('OTP not found or expired');
     if (new Date() > stored.expiresAt) throw new BadRequestException('OTP expired');
-    if (stored.otp !== otp) throw new BadRequestException('Invalid OTP');
+    if (stored.otp !== otp) {
+      stored.attempts += 1;
+      if (stored.attempts >= MAX_OTP_ATTEMPTS) {
+        this.otpStore.delete(email);
+        throw new BadRequestException('Too many wrong attempts. Please request a new OTP.');
+      }
+      throw new BadRequestException('Invalid OTP');
+    }
 
     this.otpStore.delete(email);
 
@@ -148,11 +157,13 @@ export class AuthService {
 
   async forgotPassword(email: string) {
     const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) return { message: 'If email exists, reset link has been sent.' }; // Prevent enumeration
+    // Same answer either way, so nobody can find out which emails are registered.
+    const reply = { message: 'If this email is registered, an OTP has been sent.' };
+    if (!user) return reply;
 
     // In prod: send password reset email
     await this.generateAndSendOtp(email);
-    return { message: 'Password reset OTP sent to your email.' };
+    return reply;
   }
 
   private async generateTokens(userId: string, email: string, role: Role) {
@@ -172,9 +183,9 @@ export class AuthService {
   }
 
   private async generateAndSendOtp(email: string) {
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    this.otpStore.set(email, { otp, expiresAt: new Date(Date.now() + 10 * 60 * 1000) });
-    
+    const otp = randomInt(100000, 1000000).toString();
+    this.otpStore.set(email, { otp, expiresAt: new Date(Date.now() + 10 * 60 * 1000), attempts: 0 });
+
     // Find student name if exists
     const user = await this.prisma.user.findUnique({ where: { email }, select: { name: true } });
     const name = user?.name || 'User';
@@ -184,7 +195,10 @@ export class AuthService {
       this.logger.error(`Failed to send verification OTP email: ${err.message}`);
     });
 
-    console.log(`[Dev Fallback] OTP for ${email}: ${otp}`);
+    // Never write OTPs to the logs of a real site.
+    if (this.config.get('NODE_ENV') === 'development') {
+      this.logger.debug(`OTP for ${email}: ${otp}`);
+    }
     return otp;
   }
 

@@ -21,6 +21,9 @@ import {
   SessionStatus,
 } from '@prisma/client';
 
+// Clubs cannot hand out more than this per event. Faculty and admins can.
+export const MAX_CLUB_EVENT_POINTS = 100;
+
 export class CreateEventDto {
   @IsString()
   title: string;
@@ -246,7 +249,8 @@ export class EventsService {
     return this.serializeEvent(freshEvent, true);
   }
 
-  async create(dto: CreateEventDto, creatorId: string) {
+  async create(dto: CreateEventDto, creatorId: string, role: Role) {
+    this.assertPointsAllowed(dto.points, role);
     const slug = this.generateSlug(dto.title);
     const venue = await this.resolveVenue(dto.venue, dto.campus, dto.capacity);
     const category = await this.resolveCategory(dto.category);
@@ -342,6 +346,7 @@ export class EventsService {
     if (event.creatorId !== userId && userRole !== Role.SUPER_ADMIN) {
       throw new ForbiddenException('Cannot edit this event');
     }
+    if (dto.points !== event.points) this.assertPointsAllowed(dto.points, userRole);
 
     const venue = dto.venue || dto.capacity || dto.startDateTime || dto.endDateTime
       ? await this.resolveVenue(dto.venue, dto.campus || event.campus, dto.capacity || event.maxRegistrations || 100)
@@ -511,19 +516,33 @@ export class EventsService {
     return { totalEvents, totalRegistrations, liveCount, campusBreakdown };
   }
 
-  async markAttendance(eventId: string, qrCode: string, scannedById: string, role: Role) {
-    if (typeof qrCode !== 'string' || !qrCode) throw new BadRequestException('QR code is required');
+  private assertPointsAllowed(points: unknown, role: Role) {
+    if (points === undefined || points === null) return;
+    if (!Number.isInteger(points) || (points as number) < 0) {
+      throw new BadRequestException('Points must be a whole number, 0 or more');
+    }
+    const isStaff = role === Role.SUPER_ADMIN || role === Role.FACULTY;
+    if (!isStaff && (points as number) > MAX_CLUB_EVENT_POINTS) {
+      throw new BadRequestException(`Club events can give at most ${MAX_CLUB_EVENT_POINTS} points`);
+    }
+  }
 
+  // Only staff or the organizer of this event may manage it.
+  private async assertCanManageEvent(eventId: string, userId: string, role: Role) {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
       select: { creatorId: true, club: { select: { presidentId: true } } },
     });
     if (!event) throw new NotFoundException('Event not found');
 
-    // Only staff or the organizer of this event may mark attendance.
     const isStaff = role === Role.SUPER_ADMIN || role === Role.FACULTY;
-    const isOrganizer = event.creatorId === scannedById || event.club?.presidentId === scannedById;
+    const isOrganizer = event.creatorId === userId || event.club?.presidentId === userId;
     if (!isStaff && !isOrganizer) throw new ForbiddenException('Not allowed to manage this event');
+  }
+
+  async markAttendance(eventId: string, qrCode: string, scannedById: string, role: Role) {
+    if (typeof qrCode !== 'string' || !qrCode) throw new BadRequestException('QR code is required');
+    await this.assertCanManageEvent(eventId, scannedById, role);
 
     const booking = await this.prisma.booking.findFirst({
       where: { eventId, qrToken: qrCode },
@@ -799,14 +818,17 @@ export class EventsService {
     return this.prisma.eventMedia.findMany({ where: { eventId }, orderBy: { uploadedAt: 'desc' } });
   }
 
-  async addMedia(eventId: string, dto: { url: string; type: string; caption?: string }) {
-    const event = await this.prisma.event.findUnique({ where: { id: eventId } });
-    if (!event) throw new NotFoundException('Event not found');
+  async addMedia(eventId: string, dto: { url: string; type: string; caption?: string }, userId: string, role: Role) {
+    await this.assertCanManageEvent(eventId, userId, role);
     return this.prisma.eventMedia.create({ data: { eventId, url: dto.url, type: dto.type, caption: dto.caption } });
   }
 
-  async deleteMedia(eventId: string, mediaId: string) {
-    return this.prisma.eventMedia.delete({ where: { id: mediaId } });
+  async deleteMedia(eventId: string, mediaId: string, userId: string, role: Role) {
+    await this.assertCanManageEvent(eventId, userId, role);
+    // The photo must belong to this event, not just to any event.
+    const { count } = await this.prisma.eventMedia.deleteMany({ where: { id: mediaId, eventId } });
+    if (count === 0) throw new NotFoundException('Media not found');
+    return { deleted: true };
   }
 
 }

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from './auth/auth.module';
@@ -18,14 +19,16 @@ import { PaymentsModule } from './payments/payments.module';
 import { CollaborationModule } from './collaboration/collaboration.module';
 import { TeamsModule } from './teams/teams.module';
 import configuration from './config/configuration';
+import { AppThrottlerGuard } from './common/guards/app-throttler.guard';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [configuration] }),
     ThrottlerModule.forRoot([
-      { name: 'short', ttl: 1000, limit: 10 },
-      { name: 'medium', ttl: 10000, limit: 50 },
-      { name: 'long', ttl: 60000, limit: 200 },
+      // Per route and address. Roomy, because a whole campus can share one address.
+      { name: 'short', ttl: 1000, limit: 30 },
+      { name: 'medium', ttl: 10000, limit: 150 },
+      { name: 'long', ttl: 60000, limit: 600 },
     ]),
     PrismaModule,
     EmailModule,
@@ -44,5 +47,7 @@ import configuration from './config/configuration';
     CollaborationModule,
     TeamsModule,
   ],
+  // Without this line the limits above are never applied.
+  providers: [{ provide: APP_GUARD, useClass: AppThrottlerGuard }],
 })
 export class AppModule {}

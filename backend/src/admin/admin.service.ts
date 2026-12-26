@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { BookingStatus, Campus, EventStatus, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -227,11 +227,17 @@ export class AdminService {
     return this.prisma.user.update({
       where: { id: userId },
       data: { isActive: !user.isActive },
+      select: { id: true, name: true, email: true, role: true, isActive: true },
     });
   }
 
   async updateUserRole(userId: string, role: string) {
-    return this.prisma.user.update({ where: { id: userId }, data: { role: role as Role } });
+    if (!Object.values(Role).includes(role as Role)) throw new BadRequestException('Unknown role');
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { role: role as Role },
+      select: { id: true, name: true, email: true, role: true, isActive: true },
+    });
   }
 
   async getSeatUtilizationReport() {

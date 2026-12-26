@@ -1,7 +1,24 @@
+import { randomBytes } from 'crypto';
+
+// Values that are public on GitHub, so they must never protect a real site.
+const PUBLIC_JWT_SECRETS = [
+  'vitverse-super-secret-change-in-prod',
+  'your-super-secret-jwt-key-change-in-production',
+];
+
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (secret && !PUBLIC_JWT_SECRETS.includes(secret)) return secret;
+  if (process.env.NODE_ENV === 'development') return secret || PUBLIC_JWT_SECRETS[0];
+
+  console.error('JWT_SECRET is missing or is the public example. Using a random one until it is set.');
+  return randomBytes(48).toString('hex');
+}
+
 export default () => ({
   port: parseInt(process.env.PORT || '4000', 10),
   jwt: {
-    secret: process.env.JWT_SECRET || 'vitverse-super-secret-change-in-prod',
+    secret: getJwtSecret(),
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   },

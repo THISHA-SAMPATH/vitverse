@@ -1,11 +1,15 @@
 import { Controller, Get, Post, Body, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { AiService } from './ai.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { trackBySession } from '../common/guards/app-throttler.guard';
 
 @ApiTags('ai')
 @Controller('ai')
+// AI calls cost money, so each session gets 20 per route per minute.
+@Throttle({ short: { limit: 20, ttl: 60000, getTracker: trackBySession } })
 export class AiController {
   constructor(private readonly aiService: AiService) {}
 
@@ -49,12 +53,16 @@ export class AiController {
   }
 
   @Get('search')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Semantic search for events and clubs (query params)' })
   semanticSearchGet(@Query('q') query: string, @Query('campus') campus?: string) {
     return this.aiService.semanticSearch(query, campus);
   }
 
   @Post('search')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({ summary: 'Semantic search for events and clubs' })
   semanticSearch(@Body('query') query: string, @Body('q') q: string, @Query('campus') campus?: string) {
     const searchQuery = query || q;

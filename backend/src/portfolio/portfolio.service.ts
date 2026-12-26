@@ -128,6 +128,18 @@ export class PortfolioService {
     return this.prisma.user.update({
       where: { id: userId },
       data: { name, bio, avatar, phone, department, year },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        bio: true,
+        avatar: true,
+        phone: true,
+        department: true,
+        year: true,
+        campus: true,
+        regNumber: true,
+      },
     });
   }
 
@@ -148,7 +160,17 @@ export class PortfolioService {
   async getPublicProfile(userId: string) {
     const portfolio = await this.getPortfolio(userId);
     const { user, stats, skillRadar, topInterests, certificates, badges, clubs } = portfolio;
-    return { user: { ...user, email: undefined }, stats, skillRadar, topInterests, certificates, badges, clubs };
+    // List what is public. Email, phone and registration number stay private.
+    const publicUser = {
+      id: user.id,
+      name: user.name,
+      campus: user.campus,
+      department: user.department,
+      year: user.year,
+      avatar: user.avatar,
+      bio: user.bio,
+    };
+    return { user: publicUser, stats, skillRadar, topInterests, certificates, badges, clubs };
   }
 
   async generateResumeData(userId: string) {

@@ -3,6 +3,7 @@ import {
   HttpCode, HttpStatus, Req, RawBodyRequest
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Role } from '@prisma/client';
 import { PaymentsService } from './payments.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -125,6 +126,8 @@ export class PaymentsController {
     return this.paymentsService.exportEventRegistrations(eventId, userId, role as any);
   }
 
+  // Signed by Razorpay, and a payment message must never be dropped.
+  @SkipThrottle({ short: true, medium: true, long: true })
   @Post('payments/webhook')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Razorpay webhook endpoint' })
