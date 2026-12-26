@@ -284,6 +284,11 @@ export class SeatsService {
     const seat = await this.prisma.seat.findUnique({ where: { id: seatId } });
     if (!seat) throw new NotFoundException('Seat not found');
 
+    // This route gives a free ticket, so paid events must go through payment.
+    const event = await this.prisma.event.findUnique({ where: { id: eventId }, select: { isFree: true } });
+    if (!event) throw new NotFoundException('Event not found');
+    if (!event.isFree) throw new BadRequestException('This is a paid event. Please complete payment.');
+
     const existing = await this.prisma.booking.findUnique({
       where: { userId_sessionId: { userId, sessionId: hold.sessionId } },
     });
@@ -322,7 +327,12 @@ export class SeatsService {
       return { released: false, message: 'No active hold found for this seat.' };
     }
     this.clearHold(seatId, userId, eventId);
-    await this.prisma.seat.update({ where: { id: seatId }, data: { status: SeatStatus.AVAILABLE, lockedUntil: null, lockedById: null } });
+    // Free the seat only if it is still just held. A paid seat must stay booked.
+    const freed = await this.prisma.seat.updateMany({
+      where: { id: seatId, status: SeatStatus.LOCKED, lockedById: userId },
+      data: { status: SeatStatus.AVAILABLE, lockedUntil: null, lockedById: null },
+    });
+    if (freed.count === 0) return { released: false, message: 'Seat is already booked.' };
     this.seatsGateway.broadcastSeatUpdate(eventId, seatId, 'AVAILABLE');
     await this.promoteWaitlist(eventId, hold.sessionId);
     this.logger.log(`Seat ${seatId} released after hold timeout for user ${userId}`);
