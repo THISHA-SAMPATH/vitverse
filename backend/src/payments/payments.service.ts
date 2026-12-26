@@ -314,15 +314,7 @@ export class PaymentsService {
     }
 
     // Award points
-    await this.prisma.$transaction([
-      this.prisma.pointTransaction.create({
-        data: { userId, points: booking.event.points, reason: 'Event Registration', referenceId: bookingId },
-      }),
-      this.prisma.user.update({
-        where: { id: userId },
-        data: { points: { increment: booking.event.points } },
-      }),
-    ]);
+    await this.awardPointsOnce(userId, booking.event.points, 'Event Registration', bookingId);
 
     // Send emails + notifications (non-blocking)
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { name: true, email: true } });
@@ -475,15 +467,7 @@ export class PaymentsService {
     });
 
     // Points + notifications
-    await this.prisma.$transaction([
-      this.prisma.pointTransaction.create({
-        data: { userId, points: session.event.points, reason: 'Event Registration', referenceId: booking.id },
-      }),
-      this.prisma.user.update({
-        where: { id: userId },
-        data: { points: { increment: session.event.points } },
-      }),
-    ]);
+    await this.awardPointsOnce(userId, session.event.points, 'Event Registration', booking.id);
 
     const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { name: true, email: true } });
     if (user) {
@@ -600,7 +584,9 @@ export class PaymentsService {
   /**
    * Verify QR code at venue entrance
    */
-  async checkIn(qrToken: string, organizerId: string) {
+  async checkIn(qrToken: string, organizerId: string, role: Role) {
+    if (typeof qrToken !== 'string' || !qrToken) throw new BadRequestException('QR token is required');
+
     const booking = await this.prisma.booking.findFirst({
       where: { qrToken },
       include: {
@@ -611,6 +597,8 @@ export class PaymentsService {
       },
     });
     if (!booking) throw new NotFoundException('Invalid QR code');
+    // Only staff or the organizer of this event may check people in.
+    await this.assertCanManageEvent(booking.eventId, organizerId, role);
     if (booking.status !== BookingStatus.CONFIRMED) {
       throw new BadRequestException(`Booking is ${booking.status} — entry not allowed`);
     }
@@ -618,21 +606,19 @@ export class PaymentsService {
       return { ...booking, alreadyCheckedIn: true, message: 'Already checked in' };
     }
 
-    const updated = await this.prisma.booking.update({
-      where: { id: booking.id },
-      data: { checkedIn: true, checkedInAt: new Date(), status: 'CHECKED_IN' as any },
+    // Only one scan can win, even if two happen at the same moment.
+    const checkedInAt = new Date();
+    const claimed = await this.prisma.booking.updateMany({
+      where: { id: booking.id, checkedIn: false, status: BookingStatus.CONFIRMED },
+      data: { checkedIn: true, checkedInAt },
     });
+    if (claimed.count === 0) {
+      return { ...booking, alreadyCheckedIn: true, message: 'Already checked in' };
+    }
+    const updated = { ...booking, checkedIn: true, checkedInAt };
 
     // Award attendance points
-    await this.prisma.$transaction([
-      this.prisma.pointTransaction.create({
-        data: { userId: booking.userId, points: 20, reason: 'Event Attendance', referenceId: booking.eventId },
-      }),
-      this.prisma.user.update({
-        where: { id: booking.userId },
-        data: { points: { increment: 20 } },
-      }),
-    ]);
+    await this.awardPointsOnce(booking.userId, 20, 'Event Attendance', booking.eventId);
 
     // Record attendance
     await this.prisma.attendance.upsert({
@@ -876,6 +862,23 @@ export class PaymentsService {
       contentType: 'text/csv',
       csv,
     };
+  }
+
+  /**
+   * Give points for something only once, so cancelling and rebooking or
+   * scanning again cannot be used to collect points.
+   */
+  private async awardPointsOnce(userId: string, points: number, reason: string, referenceId: string) {
+    const already = await this.prisma.pointTransaction.findFirst({
+      where: { userId, reason, referenceId },
+      select: { id: true },
+    });
+    if (already) return;
+
+    await this.prisma.$transaction([
+      this.prisma.pointTransaction.create({ data: { userId, points, reason, referenceId } }),
+      this.prisma.user.update({ where: { id: userId }, data: { points: { increment: points } } }),
+    ]);
   }
 
   private async assertCanManageEvent(eventId: string, userId: string, role: Role) {

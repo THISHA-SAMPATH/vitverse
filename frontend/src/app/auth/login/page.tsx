@@ -148,7 +148,6 @@ export default function LoginPage() {
               {[
                 { role: 'Student', email: 'rahul@vit.ac.in', password: 'Test@1234' },
                 { role: 'President', email: 'president@vit.ac.in', password: 'Test@1234' },
-                { role: 'Admin', email: 'admin@vitverse.in', password: 'Test@1234' },
               ].map(d => (
                 <button key={d.role} type="button"
                   className="w-full text-left rounded-lg px-3 py-2 flex items-center justify-between transition-colors hover:bg-white"

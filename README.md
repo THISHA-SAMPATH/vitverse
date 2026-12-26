@@ -179,11 +179,11 @@ npm run dev
 
 | Role | Email | Password |
 |------|-------|----------|
-| Super Admin | admin@vitverse.in | Test@1234 |
-| Faculty | faculty@vit.ac.in | Test@1234 |
 | Club President | president@vit.ac.in | Test@1234 |
 | Student (Vellore) | rahul@vit.ac.in | Test@1234 |
 | Student (Chennai) | priya@vit.ac.in | Test@1234 |
+
+For local admin and faculty logins, set `SEED_ADMIN_PASSWORD` in `backend/.env` before seeding.
 
 ---
 

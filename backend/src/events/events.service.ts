@@ -511,12 +511,40 @@ export class EventsService {
     return { totalEvents, totalRegistrations, liveCount, campusBreakdown };
   }
 
-  async markAttendance(eventId: string, qrCode: string, scannedById: string) {
+  async markAttendance(eventId: string, qrCode: string, scannedById: string, role: Role) {
+    if (typeof qrCode !== 'string' || !qrCode) throw new BadRequestException('QR code is required');
+
+    const event = await this.prisma.event.findUnique({
+      where: { id: eventId },
+      select: { creatorId: true, club: { select: { presidentId: true } } },
+    });
+    if (!event) throw new NotFoundException('Event not found');
+
+    // Only staff or the organizer of this event may mark attendance.
+    const isStaff = role === Role.SUPER_ADMIN || role === Role.FACULTY;
+    const isOrganizer = event.creatorId === scannedById || event.club?.presidentId === scannedById;
+    if (!isStaff && !isOrganizer) throw new ForbiddenException('Not allowed to manage this event');
+
     const booking = await this.prisma.booking.findFirst({
       where: { eventId, qrToken: qrCode },
       include: { user: true },
     });
     if (!booking) throw new NotFoundException('Invalid QR code');
+    if (booking.status !== BookingStatus.CONFIRMED) {
+      throw new BadRequestException(`Booking is ${booking.status}. Entry not allowed.`);
+    }
+
+    const person = { name: booking.user.name, regNumber: booking.user.regNumber };
+    const claimed = await this.prisma.booking.updateMany({
+      where: { id: booking.id, checkedIn: false, status: BookingStatus.CONFIRMED },
+      data: { checkedIn: true, checkedInAt: new Date() },
+    });
+    if (claimed.count === 0) return { success: true, alreadyCheckedIn: true, user: person };
+
+    const alreadyRewarded = await this.prisma.pointTransaction.findFirst({
+      where: { userId: booking.userId, reason: 'Event Attendance', referenceId: eventId },
+      select: { id: true },
+    });
 
     await this.prisma.$transaction([
       this.prisma.attendance.upsert({
@@ -529,20 +557,20 @@ export class EventsService {
         },
         update: { scannedAt: new Date(), scannedByUserId: scannedById },
       }),
-      this.prisma.booking.update({
-        where: { id: booking.id },
-        data: { checkedIn: true, checkedInAt: new Date(), status: BookingStatus.CONFIRMED },
-      }),
-      this.prisma.pointTransaction.create({
-        data: { userId: booking.userId, points: 20, reason: 'Event Attendance', referenceId: eventId },
-      }),
-      this.prisma.user.update({
-        where: { id: booking.userId },
-        data: { points: { increment: 20 } },
-      }),
+      ...(alreadyRewarded
+        ? []
+        : [
+            this.prisma.pointTransaction.create({
+              data: { userId: booking.userId, points: 20, reason: 'Event Attendance', referenceId: eventId },
+            }),
+            this.prisma.user.update({
+              where: { id: booking.userId },
+              data: { points: { increment: 20 } },
+            }),
+          ]),
     ]);
 
-    return { success: true, user: { name: booking.user.name, regNumber: booking.user.regNumber } };
+    return { success: true, alreadyCheckedIn: false, user: person };
   }
 
   private async resolveVenue(name: string | undefined, campus: Campus, capacity: number) {

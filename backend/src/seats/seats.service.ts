@@ -314,8 +314,15 @@ export class SeatsService {
     this.clearHold(seatId, userId, eventId);
     this.seatsGateway.broadcastSeatUpdate(eventId, seatId, 'BOOKED');
 
-    await this.prisma.pointTransaction.create({ data: { userId, points: 10, reason: 'Event Registration', referenceId: eventId } });
-    await this.prisma.user.update({ where: { id: userId }, data: { points: { increment: 10 } } });
+    // Points only once per event, so cancelling and booking again gives nothing extra.
+    const alreadyRewarded = await this.prisma.pointTransaction.findFirst({
+      where: { userId, reason: 'Event Registration', referenceId: eventId },
+      select: { id: true },
+    });
+    if (!alreadyRewarded) {
+      await this.prisma.pointTransaction.create({ data: { userId, points: 10, reason: 'Event Registration', referenceId: eventId } });
+      await this.prisma.user.update({ where: { id: userId }, data: { points: { increment: 10 } } });
+    }
 
     this.logger.log(`Booking confirmed: seat ${seatId} -> user ${userId}`);
     return { booked: true, registration: booking, qrCode: booking.qrToken };

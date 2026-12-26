@@ -3,9 +3,12 @@ import {
   HttpCode, HttpStatus, Req, RawBodyRequest
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { Role } from '@prisma/client';
 import { PaymentsService } from './payments.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../common/guards/roles.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
 
 @ApiTags('bookings')
 @Controller()
@@ -77,15 +80,17 @@ export class PaymentsController {
   }
 
   @Post('checkin')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.CLUB_PRESIDENT, Role.FACULTY, Role.SUPER_ADMIN)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Check in attendee via QR token' })
   checkIn(
     @Body('qrToken') qrToken: string,
     @CurrentUser('id') organizerId: string,
+    @CurrentUser('role') role: Role,
   ) {
-    return this.paymentsService.checkIn(qrToken, organizerId);
+    return this.paymentsService.checkIn(qrToken, organizerId, role);
   }
 
   @Get('bookings/my')

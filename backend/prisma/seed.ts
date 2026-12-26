@@ -3,6 +3,7 @@ import {
   SessionStatus, BookingStatus, PaymentStatus, FocStatus, BadgeType, SeatType
 } from '@prisma/client';
 import bcrypt = require('bcryptjs');
+import { randomBytes } from 'crypto';
 import * as QRCode from 'qrcode';
 
 const prisma = new PrismaClient();
@@ -76,12 +77,15 @@ async function main() {
 
   // ── 4. Users ─────────────────────────────────────────────────
   const hash = await bcrypt.hash('Test@1234', 12);
+  // Admin and faculty never get the public demo password.
+  const staffPassword = process.env.SEED_ADMIN_PASSWORD || randomBytes(12).toString('base64url');
+  const staffHash = await bcrypt.hash(staffPassword, 12);
 
   const superAdmin = await prisma.user.upsert({ where: { email: 'admin@vitverse.in' }, update: {},
-    create: { email: 'admin@vitverse.in', name: 'VITVerse Admin', passwordHash: hash, role: Role.SUPER_ADMIN, isVerified: true, points: 9999 } });
+    create: { email: 'admin@vitverse.in', name: 'VITVerse Admin', passwordHash: staffHash, role: Role.SUPER_ADMIN, isVerified: true, points: 9999 } });
 
   const faculty = await prisma.user.upsert({ where: { email: 'faculty@vit.ac.in' }, update: {},
-    create: { email: 'faculty@vit.ac.in', name: 'Dr. Ramesh Kumar', passwordHash: hash, campus: Campus.VELLORE, role: Role.FACULTY, department: 'Computer Science', isVerified: true, points: 500 } });
+    create: { email: 'faculty@vit.ac.in', name: 'Dr. Ramesh Kumar', passwordHash: staffHash, campus: Campus.VELLORE, role: Role.FACULTY, department: 'Computer Science', isVerified: true, points: 500 } });
 
   const president = await prisma.user.upsert({ where: { email: 'president@vit.ac.in' }, update: {},
     create: { email: 'president@vit.ac.in', name: 'Arjun Sharma', passwordHash: hash, campus: Campus.VELLORE, role: Role.CLUB_PRESIDENT, department: 'CSE', regNumber: '22BCE1001', year: 3, isVerified: true, points: 1850 } });
@@ -800,13 +804,12 @@ async function main() {
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('📋 TEST CREDENTIALS (password: Test@1234)');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log('  Super Admin  → admin@vitverse.in');
-  console.log('  Faculty      → faculty@vit.ac.in');
   console.log('  President    → president@vit.ac.in');
   console.log('  Student VEL  → rahul@vit.ac.in');
   console.log('  Student CHN  → priya@vit.ac.in');
   console.log('  Student AP   → akash@vitap.ac.in');
   console.log('  Student BPL  → sneha@vitbhopal.ac.in');
+  console.log('  Admin and faculty use SEED_ADMIN_PASSWORD (random if it is not set).');
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log(`  📊 ${createdEvents.length} events | ${createdSessions.length} sessions | ${totalSeats} seats`);
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');

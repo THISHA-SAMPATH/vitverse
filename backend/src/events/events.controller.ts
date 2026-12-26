@@ -89,7 +89,8 @@ export class EventsController {
   }
 
   @Post(':eventId/attendance')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.CLUB_PRESIDENT, Role.FACULTY, Role.SUPER_ADMIN)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Mark attendance via QR scan' })
@@ -97,8 +98,9 @@ export class EventsController {
     @Param('eventId') eventId: string,
     @Body('qrCode') qrCode: string,
     @CurrentUser('id') userId: string,
+    @CurrentUser('role') role: Role,
   ) {
-    return this.eventsService.markAttendance(eventId, qrCode, userId);
+    return this.eventsService.markAttendance(eventId, qrCode, userId, role);
   }
 
   @Post(':id/feedback')

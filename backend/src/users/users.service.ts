@@ -118,6 +118,8 @@ export class UsersService {
       where: { id },
       data: { passwordHash },
     });
+    // Sign out every device, so nobody who knew the old password stays logged in.
+    await this.prisma.session.deleteMany({ where: { userId: id } });
 
     return { message: 'Password updated successfully' };
   }

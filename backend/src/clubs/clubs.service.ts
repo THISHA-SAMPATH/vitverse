@@ -110,6 +110,9 @@ export class ClubsService {
       ? await this.prisma.clubMember.update({ where: { id: existing.id }, data: { isActive: true } })
       : await this.prisma.clubMember.create({ data: { userId, clubId } });
 
+    // Points only the first time, not for leaving and joining again.
+    if (existing) return member;
+
     await this.prisma.pointTransaction.create({
       data: { userId, points: 5, reason: 'Joined a Club', referenceId: clubId },
     });
